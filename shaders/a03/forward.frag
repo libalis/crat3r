@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_scalar_block_layout : require
 
 // TODO: Assignment 3.1
 // Add inputs for the fragment normal and position.
@@ -43,16 +44,32 @@ layout(location = 0) out vec4 outColor;
 
 layout(binding = 0) uniform sampler2D texSampler;
 
-layout(binding = 1) uniform UniformBuffer {
+layout(binding = 1, set = 0) uniform MaterialUniformBuffer {
   vec4 baseColor;
   uint hasTexture;
 } ubo;
+
+layout(scalar, binding = 1, set = 1) uniform FrameUniformBuffer {
+  vec3 cameraPosition;
+  vec3 sunDirection;
+  vec3 sunColor;
+  float sunIntensity;
+  float ambientLightIntensity;
+} shading;
 
 const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
 
 void main() {
-  outColor = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
-  outColor = vec4(normalize(inNormal), 1.);
-  outColor = vec4(worldPosition, 1.);
+  vec3 n = normalize(inNormal);
+  vec3 v = normalize(shading.cameraPosition - worldPosition);
+  vec3 l = normalize(-shading.sunDirection);
+  vec3 h = normalize(l + v);
+
+  vec4 color = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
+  vec3 lAmbient = color.rgb * shading.ambientLightIntensity;
+  vec3 lDiffuse = color.rgb * shading.sunColor * max(dot(n, l), 0.f);
+  vec3 lSpec = shading.sunColor * pow(max(dot(n, h), 0.f), 100.f);
+
+  outColor = vec4(lAmbient + lDiffuse + lSpec, color.a);
 }
