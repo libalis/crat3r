@@ -47,6 +47,8 @@ layout(binding = 0) uniform sampler2D texSampler;
 layout(binding = 1, set = 0) uniform MaterialUniformBuffer {
   vec4 baseColor;
   uint hasTexture;
+  float metallic;
+  float roughness;
 } ubo;
 
 layout(scalar, binding = 1, set = 1) uniform FrameUniformBuffer {
@@ -60,16 +62,39 @@ layout(scalar, binding = 1, set = 1) uniform FrameUniformBuffer {
 const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
 
+float G_schlick(float cos_omega, float k) {
+  return cos_omega / (cos_omega * (1.f - k) + k);
+}
+
 void main() {
   vec3 n = normalize(inNormal);
   vec3 v = normalize(shading.cameraPosition - worldPosition);
   vec3 l = normalize(-shading.sunDirection);
   vec3 h = normalize(l + v);
 
+  float NdotV = max(dot(n, v), 0.f);
+  float NdotL = max(dot(n, l), 0.f);
+  float NdotH = max(dot(n, h), 0.f);
+
+  float roughness = max(ubo.roughness, 0.05);
+  float a = roughness * roughness;
+  float a2 = a * a;
+  float d = NdotH * NdotH * (a2 - 1.f) + 1.f;
+  float D = a2 * INV_PI / (d * d);
+
   vec4 color = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
+
+  float cos_theta = max(dot(v, h), 0.);
+  vec3 F0 = mix(vec3(0.04f), color.rgb, ubo.metallic);
+  vec3 F = F0 + (1.f - F0) * pow(1.f - cos_theta, 5.f);
+
+  float k = (ubo.roughness + 1.f) * (ubo.roughness + 1.f) / 8.f;
+  float G = G_schlick(NdotV, k) * G_schlick(NdotL, k);
+
   vec3 lAmbient = color.rgb * shading.ambientLightIntensity;
-  vec3 lDiffuse = color.rgb * shading.sunColor * max(dot(n, l), 0.f);
-  vec3 lSpec = shading.sunColor * pow(max(dot(n, h), 0.f), 100.f);
+  vec3 kd = (1.f - F) * (1.f - ubo.metallic);
+  vec3 lDiffuse = shading.sunColor * shading.sunIntensity * NdotL * kd * color.rgb * INV_PI;
+  vec3 lSpec = shading.sunColor * shading.sunIntensity * NdotL * D * F * G / max(4.f * NdotV * NdotL, 0.001f);
 
   outColor = vec4(lAmbient + lDiffuse + lSpec, color.a);
 }
