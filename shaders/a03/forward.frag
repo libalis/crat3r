@@ -100,13 +100,32 @@ void main() {
 
   vec3 dehomLightSpacePos = lightSpacePos.xyz / lightSpacePos.w;
   vec2 shadowUv = dehomLightSpacePos.xy * 0.5 + 0.5;
-  float shadowMapValue = texture(shadowSampler, shadowUv).r;
   float depth = dehomLightSpacePos.z;
 
-  if(shadowMapValue < depth - 0.005) {
-      lDiffuse = vec3(0);
-      lSpec = vec3(0);
+  ivec2 tSize = textureSize(shadowSampler, 0);
+  vec2 texelSize = 1.0 / vec2(tSize);
+
+  float startX = max(shadowUv.x - texelSize.x, 0.f);
+  float endX = min(shadowUv.x + texelSize.x, 1.f);
+
+  float startY = max(shadowUv.y - texelSize.y, 0.f);
+  float endY = min(shadowUv.y + texelSize.y, 1.f);
+
+  float visibility = 0.f;
+  int count = 0;
+  for(float i = startX; i <= endX; i += texelSize.x) {
+      for(float j = startY; j <= endY; j += texelSize.y) {
+          float shadowMapValue = texture(shadowSampler, vec2(i, j)).r;
+          if(shadowMapValue > depth - 0.005) {
+              visibility += 1.f;
+          }
+          count++;
+      }
   }
+  visibility /= count;
+
+  lDiffuse *= visibility;
+  lSpec *= visibility;
 
   outColor = vec4(lAmbient + lDiffuse + lSpec, color.a);
 }
