@@ -39,10 +39,12 @@
 layout(location = 0) in vec2 fragUv;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec3 worldPosition;
+layout(location = 3) in vec4 lightSpacePos;
 
 layout(location = 0) out vec4 outColor;
 
 layout(binding = 0) uniform sampler2D texSampler;
+layout(binding = 2, set = 1) uniform sampler2D shadowSampler;
 
 layout(binding = 1, set = 0) uniform MaterialUniformBuffer {
   vec4 baseColor;
@@ -95,6 +97,16 @@ void main() {
   vec3 kd = (1.f - F) * (1.f - ubo.metallic);
   vec3 lDiffuse = shading.sunColor * shading.sunIntensity * NdotL * kd * color.rgb * INV_PI;
   vec3 lSpec = shading.sunColor * shading.sunIntensity * NdotL * D * F * G / max(4.f * NdotV * NdotL, 0.001f);
+
+  vec3 dehomLightSpacePos = lightSpacePos.xyz / lightSpacePos.w;
+  vec2 shadowUv = dehomLightSpacePos.xy * 0.5 + 0.5;
+  float shadowMapValue = texture(shadowSampler, shadowUv).r;
+  float depth = dehomLightSpacePos.z;
+
+  if(shadowMapValue < depth - 0.005) {
+      lDiffuse = vec3(0);
+      lSpec = vec3(0);
+  }
 
   outColor = vec4(lAmbient + lDiffuse + lSpec, color.a);
 }

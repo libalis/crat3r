@@ -18,6 +18,7 @@ layout(location = 2) in vec3 inNormal;
 layout(location = 0) out vec2 fragUv;
 layout(location = 1) out vec3 outNormal;
 layout(location = 2) out vec3 worldPosition;
+layout(location = 3) out vec4 lightSpacePos;
 
 layout(push_constant) uniform PushConstants {
   mat4 model;
@@ -26,6 +27,7 @@ layout(push_constant) uniform PushConstants {
 
 layout(set = 1, binding = 0) uniform UniformBuffer {
   mat4 VP;
+  mat4 sunViewProj;
 } ubo;
 
 void main() {
@@ -33,4 +35,5 @@ void main() {
   fragUv = inUv;
   outNormal = (pc.normal * vec4(inNormal, 0.)).xyz;
   worldPosition = (pc.model * vec4(inPos, 1.)).xyz;
+  lightSpacePos = ubo.sunViewProj * pc.model * vec4(inPos, 1.);
 }
