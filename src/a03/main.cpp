@@ -82,7 +82,7 @@ struct MaterialUniformBuffer {
     float roughness;
 };
 
-// 3.4
+// 3.6
 struct FrameUniformBuffer {
     glm::mat4 VP;
     glm::mat4 sunViewProj;
@@ -91,6 +91,8 @@ struct FrameUniformBuffer {
     glm::vec3 sunColor;
     float sunIntensity;
     float ambientLightIntensity;
+    uint32_t numLights;
+    PointLight pointLights[MAX_LIGHTS];
 };
 
 // 3.4
@@ -1508,6 +1510,11 @@ class Assignment final {
         // TODO: Assignment 3.6
         // Add the array of point lights (POINT_LIGHTS) and the number of point lights (m_numLights) to
         // the per-frame uniform buffer. Set the size of the array in the uniform buffer to MAX_LIGHTS.
+
+        frameUniformBuffer->numLights = m_numLights;
+        for(size_t i = 0; i < m_numLights; i++) {
+            frameUniformBuffer->pointLights[i] = POINT_LIGHTS[i];
+        }
     }
 
     //--------------------------------------------------------------------------------------------------

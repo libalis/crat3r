@@ -53,12 +53,21 @@ layout(binding = 1, set = 0) uniform MaterialUniformBuffer {
   float roughness;
 } ubo;
 
+struct PointLight {
+    vec3 pos;
+    float radius;
+    vec3 col;
+    float intensity;
+};
+
 layout(scalar, binding = 1, set = 1) uniform FrameUniformBuffer {
   vec3 cameraPosition;
   vec3 sunDirection;
   vec3 sunColor;
   float sunIntensity;
   float ambientLightIntensity;
+  uint numLights;
+  PointLight pointLights[8];
 } shading;
 
 const float PI = 3.14159265358979323846264338327950288;
@@ -68,64 +77,90 @@ float G_schlick(float cos_omega, float k) {
   return cos_omega / (cos_omega * (1.f - k) + k);
 }
 
+vec3 brdf(vec4 color, vec3 lightDirection, vec3 col, float intensity, bool shadow) {
+    vec3 n = normalize(inNormal);
+    vec3 v = normalize(shading.cameraPosition - worldPosition);
+    vec3 l = normalize(lightDirection);
+    vec3 h = normalize(l + v);
+
+    float NdotV = max(dot(n, v), 0.f);
+    float NdotL = max(dot(n, l), 0.f);
+    float NdotH = max(dot(n, h), 0.f);
+
+    float roughness = max(ubo.roughness, 0.05);
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float d = NdotH * NdotH * (a2 - 1.f) + 1.f;
+    float D = a2 * INV_PI / (d * d);
+
+    float cos_theta = max(dot(v, h), 0.);
+    vec3 F0 = mix(vec3(0.04f), color.rgb, ubo.metallic);
+    vec3 F = F0 + (1.f - F0) * pow(1.f - cos_theta, 5.f);
+
+    float k = (ubo.roughness + 1.f) * (ubo.roughness + 1.f) / 8.f;
+    float G = G_schlick(NdotV, k) * G_schlick(NdotL, k);
+
+    vec3 kd = (1.f - F) * (1.f - ubo.metallic);
+    vec3 lDiffuse = col * intensity * NdotL * kd * color.rgb * INV_PI;
+    vec3 lSpec = col * intensity * NdotL * D * F * G / max(4.f * NdotV * NdotL, 0.001f);
+
+    if(shadow) {
+        vec3 dehomLightSpacePos = lightSpacePos.xyz / lightSpacePos.w;
+        vec2 shadowUv = dehomLightSpacePos.xy * 0.5 + 0.5;
+        float depth = dehomLightSpacePos.z;
+
+        ivec2 tSize = textureSize(shadowSampler, 0);
+        vec2 texelSize = 1.0 / vec2(tSize);
+
+        float startX = max(shadowUv.x - texelSize.x, 0.f);
+        float endX = min(shadowUv.x + texelSize.x, 1.f);
+
+        float startY = max(shadowUv.y - texelSize.y, 0.f);
+        float endY = min(shadowUv.y + texelSize.y, 1.f);
+
+        float visibility = 0.f;
+        int count = 0;
+        for(float i = startX; i <= endX; i += texelSize.x) {
+            for(float j = startY; j <= endY; j += texelSize.y) {
+                float shadowMapValue = texture(shadowSampler, vec2(i, j)).r;
+                if(shadowMapValue > depth - 0.005) {
+                    visibility += 1.f;
+                }
+                count++;
+            }
+        }
+        visibility /= count;
+
+        lDiffuse *= visibility;
+        lSpec *= visibility;
+    }
+
+    return lDiffuse + lSpec;
+}
+
 void main() {
-  vec3 n = normalize(inNormal);
-  vec3 v = normalize(shading.cameraPosition - worldPosition);
-  vec3 l = normalize(-shading.sunDirection);
-  vec3 h = normalize(l + v);
-
-  float NdotV = max(dot(n, v), 0.f);
-  float NdotL = max(dot(n, l), 0.f);
-  float NdotH = max(dot(n, h), 0.f);
-
-  float roughness = max(ubo.roughness, 0.05);
-  float a = roughness * roughness;
-  float a2 = a * a;
-  float d = NdotH * NdotH * (a2 - 1.f) + 1.f;
-  float D = a2 * INV_PI / (d * d);
-
   vec4 color = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
 
-  float cos_theta = max(dot(v, h), 0.);
-  vec3 F0 = mix(vec3(0.04f), color.rgb, ubo.metallic);
-  vec3 F = F0 + (1.f - F0) * pow(1.f - cos_theta, 5.f);
+  // ambient light
+  vec3 sum_brdf = color.rgb * shading.ambientLightIntensity;
 
-  float k = (ubo.roughness + 1.f) * (ubo.roughness + 1.f) / 8.f;
-  float G = G_schlick(NdotV, k) * G_schlick(NdotL, k);
+  // add sun brdf
+  sum_brdf += brdf(color, -shading.sunDirection, shading.sunColor, shading.sunIntensity, true);
 
-  vec3 lAmbient = color.rgb * shading.ambientLightIntensity;
-  vec3 kd = (1.f - F) * (1.f - ubo.metallic);
-  vec3 lDiffuse = shading.sunColor * shading.sunIntensity * NdotL * kd * color.rgb * INV_PI;
-  vec3 lSpec = shading.sunColor * shading.sunIntensity * NdotL * D * F * G / max(4.f * NdotV * NdotL, 0.001f);
+  for(uint i = 0; i < shading.numLights; i++) {
+      PointLight pointLight = shading.pointLights[i];
+      vec3 direction =  pointLight.pos - worldPosition;
 
-  vec3 dehomLightSpacePos = lightSpacePos.xyz / lightSpacePos.w;
-  vec2 shadowUv = dehomLightSpacePos.xy * 0.5 + 0.5;
-  float depth = dehomLightSpacePos.z;
+      // point light
+      vec3 pointBrdf = brdf(color, direction, pointLight.col, pointLight.intensity, false);
 
-  ivec2 tSize = textureSize(shadowSampler, 0);
-  vec2 texelSize = 1.0 / vec2(tSize);
+      float dist = sqrt(dot(direction, direction));
+      float dDivR = dist / pointLight.radius;
+      float maxValue = max(1 - dDivR * dDivR * dDivR * dDivR, 0.f);
+      float falloff = 1.f / (dist * dist + 1.f) * maxValue * maxValue;
 
-  float startX = max(shadowUv.x - texelSize.x, 0.f);
-  float endX = min(shadowUv.x + texelSize.x, 1.f);
-
-  float startY = max(shadowUv.y - texelSize.y, 0.f);
-  float endY = min(shadowUv.y + texelSize.y, 1.f);
-
-  float visibility = 0.f;
-  int count = 0;
-  for(float i = startX; i <= endX; i += texelSize.x) {
-      for(float j = startY; j <= endY; j += texelSize.y) {
-          float shadowMapValue = texture(shadowSampler, vec2(i, j)).r;
-          if(shadowMapValue > depth - 0.005) {
-              visibility += 1.f;
-          }
-          count++;
-      }
+      sum_brdf += falloff * pointBrdf;
   }
-  visibility /= count;
 
-  lDiffuse *= visibility;
-  lSpec *= visibility;
-
-  outColor = vec4(lAmbient + lDiffuse + lSpec, color.a);
+  outColor = vec4(sum_brdf, color.a);
 }
