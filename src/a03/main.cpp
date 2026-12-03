@@ -47,6 +47,10 @@ constexpr glm::vec3 hexColor(uint32_t h) {
 
 constexpr uint32_t MAX_LIGHTS = 8;
 
+// 3.8
+constexpr uint32_t NUM_TILES_X = 3;
+constexpr uint32_t NUM_TILES_Y = 3;
+
 constexpr PointLight POINT_LIGHTS[MAX_LIGHTS] = {
     PointLight{glm::vec3(0.204881f, 0.109195f, -0.11035f), 0.16f, hexColor(0xFF6AAF), 18.f},
     PointLight{glm::vec3(0.204881f, 0.109195f, -0.073441f), 0.16f, hexColor(0x6573FF), 18.f},
@@ -82,7 +86,7 @@ struct MaterialUniformBuffer {
     float roughness;
 };
 
-// 3.6
+// 3.8
 struct FrameUniformBuffer {
     glm::mat4 VP;
     glm::mat4 sunViewProj;
@@ -93,6 +97,8 @@ struct FrameUniformBuffer {
     float ambientLightIntensity;
     uint32_t numLights;
     PointLight pointLights[MAX_LIGHTS];
+    uint32_t lightIndices[NUM_TILES_X][NUM_TILES_Y][MAX_LIGHTS];
+    glm::vec2 extent;
 };
 
 // 3.4
@@ -1538,6 +1544,29 @@ class Assignment final {
         vkCmdDrawIndexed(commandBuffer, numIndices, 1, 0, 0, 0);
     }
 
+    typedef struct Circle {
+        uint32_t x;
+        uint32_t y;
+        uint32_t r;
+    } Circle;
+
+    typedef struct Rectangle {
+        uint32_t x1;
+        uint32_t x2;
+        uint32_t y1;
+        uint32_t y2;
+    } Rectangle;
+
+    bool intersects(const Circle& c, const Rectangle& r) {
+        uint32_t closestX = std::clamp(c.x, r.x1, r.x2);
+        uint32_t closestY = std::clamp(c.y, r.y1, r.y2);
+
+        uint32_t dx = c.x - closestX;
+        uint32_t dy = c.y - closestY;
+
+        return dx * dx + dy * dy <= c.r * c.r;
+    }
+
     void updateFrameUniformBuffer(uint32_t currentFrame) {
         // TODO: Assignment 3.1
         // Write the view-projection matrix to the uniform buffer of the current frame.
@@ -1569,6 +1598,46 @@ class Assignment final {
         for(size_t i = 0; i < m_numLights; i++) {
             frameUniformBuffer->pointLights[i] = POINT_LIGHTS[i];
         }
+
+        // 3.8
+        const VkExtent2D extent = m_app.getRenderTargetExtent();
+        const uint32_t extentRangeX = extent.width / NUM_TILES_X;
+        const uint32_t extentRemainderX = extent.width - (NUM_TILES_X - 1) * extentRangeX;
+        const uint32_t extentRangeY = extent.height / NUM_TILES_Y;
+        const uint32_t extentRemainderY = extent.height - (NUM_TILES_Y - 1) * extentRangeY;
+
+        std::vector<Circle> lights{m_numLights};
+        for(size_t light = 0; light < m_numLights; light++) {
+            glm::vec4 clip = (frameUniformBuffer->VP) * glm::vec4(POINT_LIGHTS[light].pos, 1.f);
+            // normalize
+            float ndcX = clip.x / clip.w;
+            float ndcY = clip.y / clip.w;
+            // [-1,1] -> [0,1]
+            lights[light].x = (ndcX + 1.f) * .5f * extent.width;
+            lights[light].y = (ndcY + 1.f) * .5f * extent.height;
+
+            // vertical scale
+            float projRadius = m_app.getProjMat()[1][1] * POINT_LIGHTS[light].radius;
+            // normalize
+            float ndcR = projRadius / clip.w;
+            lights[light].r = ndcR * .5f * extent.height;
+        }
+
+        Rectangle tile;
+        for(size_t x = 0; x < NUM_TILES_X; x++) {
+            tile.x1 = x * extentRangeX;
+            tile.x2 = (x == NUM_TILES_X - 1) ? tile.x1 + extentRemainderX - 1 : tile.x1 + extentRangeX - 1;
+            for(size_t y = 0; y < NUM_TILES_Y; y++) {
+                tile.y1 = y * extentRangeY;
+                tile.y2 = (y == NUM_TILES_Y - 1) ? tile.y1 + extentRemainderY - 1 : tile.y1 + extentRangeY - 1;
+                for(size_t i = 0; i < m_numLights; i++) {
+                    frameUniformBuffer->lightIndices[x][y][i] = intersects(lights[i], tile) ? i : m_numLights;
+                }
+                std::sort(frameUniformBuffer->lightIndices[x][y], frameUniformBuffer->lightIndices[x][y] + sizeof(frameUniformBuffer->lightIndices[x][y]) / sizeof(frameUniformBuffer->lightIndices[x][y][0]), std::less<>());
+            }
+        }
+
+        frameUniformBuffer->extent = glm::vec2(extent.width, extent.height);
     }
 
     //--------------------------------------------------------------------------------------------------
