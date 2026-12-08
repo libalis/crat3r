@@ -1,0 +1,109 @@
+#version 450
+#extension GL_EXT_scalar_block_layout : require
+
+#define MAX_LIGHTS 8
+#define NUM_TILES_X 256
+#define NUM_TILES_Y 256
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+struct PointLight {
+  vec3 pos;
+  float radius;
+  vec3 col;
+  float intensity;
+};
+
+layout(scalar, binding = 1, set = 0) uniform FrameUniformBuffer {
+    vec3 cameraPosition;
+    vec3 sunDirection;
+    vec3 sunColor;
+    float sunIntensity;
+    float ambientLightIntensity;
+    uint numLights;
+    PointLight pointLights[MAX_LIGHTS];
+    vec2 extent;
+} shading;
+
+layout(binding = 3, set = 0) uniform sampler2D depthPreSampler;
+
+layout(scalar, binding = 4, set = 0) buffer StorageBuffer {
+  uint lightIndices[NUM_TILES_X][NUM_TILES_Y][MAX_LIGHTS];
+};
+
+layout(push_constant) uniform PushConstants {
+  mat4 view;
+  mat4 invProj;
+} pc;
+
+bool intersectsSphereCuboid(vec3 center, float radius, vec3 boxMin, vec3 boxMax) {
+  vec3 closest = clamp(center, boxMin, boxMax);
+  vec3 delta = center - closest;
+  return dot(delta, delta) <= radius * radius;
+}
+
+void main() {
+    uint tileX = gl_GlobalInvocationID.x;
+    uint tileY = gl_GlobalInvocationID.y;
+
+    uint width = uint(shading.extent.x);
+    uint height = uint(shading.extent.y);
+
+    uint startX = (tileX * width + NUM_TILES_X - 1u) / NUM_TILES_X;
+    uint endX   = ((tileX + 1u) * width + NUM_TILES_X - 1u) / NUM_TILES_X;
+    uint startY = (tileY * height + NUM_TILES_Y - 1u) / NUM_TILES_Y;
+    uint endY   = ((tileY + 1u) * height + NUM_TILES_Y - 1u) / NUM_TILES_Y;
+
+    float minDepth = 1.f;
+    float maxDepth = 0.f;
+
+    for(uint x = startX; x < endX; x++) {
+        for(uint y = startY; y < endY; y++) {
+            float depth = texelFetch(depthPreSampler, ivec2(x, y), 0).r;
+            if(depth < minDepth) {
+                minDepth = depth;
+            }
+            if(depth > maxDepth) {
+                maxDepth = depth;
+            }
+        }
+    }
+
+    float ndcStartX = startX / shading.extent.x * 2.f - 1.f;
+    float ndcStartY = startY / shading.extent.y * 2.f - 1.f;
+    float ndcEndX = endX / shading.extent.x * 2.f - 1.f;
+    float ndcEndY = endY / shading.extent.y * 2.f - 1.f;
+
+    vec4 corners[8];
+    corners[0] = pc.invProj * vec4(ndcStartX, ndcStartY, minDepth, 1.f);
+    corners[1] = pc.invProj * vec4(ndcStartX, ndcStartY, maxDepth, 1.f);
+    corners[2] = pc.invProj * vec4(ndcStartX, ndcEndY, minDepth, 1.f);
+    corners[3] = pc.invProj * vec4(ndcStartX, ndcEndY, maxDepth, 1.f);
+    corners[4] = pc.invProj * vec4(ndcEndX, ndcStartY, minDepth, 1.f);
+    corners[5] = pc.invProj * vec4(ndcEndX, ndcStartY, maxDepth, 1.f);
+    corners[6] = pc.invProj * vec4(ndcEndX, ndcEndY, minDepth, 1.f);
+    corners[7] = pc.invProj * vec4(ndcEndX, ndcEndY, maxDepth, 1.f);
+
+    vec3 minVal = corners[0].xyz / corners[0].w;
+    vec3 maxVal = corners[0].xyz / corners[0].w;
+    for(uint i = 1; i < 8; i++) {
+        vec3 corner = corners[i].xyz / corners[i].w;
+        minVal = min(corner, minVal);
+        maxVal = max(corner, maxVal);
+    }
+
+    uint idx = 0;
+    for(uint light = 0; light < shading.numLights; light++) {
+        PointLight pointLight = shading.pointLights[light];
+
+        vec4 center = pc.view * vec4(pointLight.pos, 1.f);
+
+        if(intersectsSphereCuboid(center.xyz, pointLight.radius, minVal, maxVal)) {
+            lightIndices[tileX][tileY][idx++] = light;
+        }
+    }
+
+    if(idx < MAX_LIGHTS) {
+        lightIndices[tileX][tileY][idx++] = shading.numLights;
+    }
+}

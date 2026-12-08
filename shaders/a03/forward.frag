@@ -2,8 +2,8 @@
 #extension GL_EXT_scalar_block_layout : require
 
 #define MAX_LIGHTS 8
-#define NUM_TILES_X 3
-#define NUM_TILES_Y 3
+#define NUM_TILES_X 256
+#define NUM_TILES_Y 256
 
 // TODO: Assignment 3.1
 // Add inputs for the fragment normal and position.
@@ -72,9 +72,12 @@ layout(scalar, binding = 1, set = 1) uniform FrameUniformBuffer {
   float ambientLightIntensity;
   uint numLights;
   PointLight pointLights[MAX_LIGHTS];
-  uint lightIndices[NUM_TILES_X][NUM_TILES_Y][MAX_LIGHTS];
   vec2 extent;
 } shading;
+
+layout(scalar, binding = 4, set = 1) readonly buffer StorageBuffer {
+  uint lightIndices[NUM_TILES_X][NUM_TILES_Y][MAX_LIGHTS];
+};
 
 const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
@@ -153,11 +156,11 @@ void main() {
   // add sun brdf
   sum_brdf += brdf(color, -shading.sunDirection, shading.sunColor, shading.sunIntensity, true);
 
-  uint tileX = clamp(uint(gl_FragCoord.x / shading.extent.x * float(NUM_TILES_X)), 0u, NUM_TILES_X - 1u);
-  uint tileY = clamp(uint(gl_FragCoord.y / shading.extent.y * float(NUM_TILES_Y)), 0u, NUM_TILES_Y - 1u);
+  uint tileX = (uint(gl_FragCoord.x) * NUM_TILES_X) / uint(shading.extent.x);
+  uint tileY = (uint(gl_FragCoord.y) * NUM_TILES_Y) / uint(shading.extent.y);
 
   for(uint i = 0; i < shading.numLights; i++) {
-      uint lightIdx = shading.lightIndices[tileX][tileY][i];
+      uint lightIdx = lightIndices[tileX][tileY][i];
       if(lightIdx == shading.numLights) break;
       PointLight pointLight = shading.pointLights[lightIdx];
       vec3 direction =  pointLight.pos - worldPosition;
