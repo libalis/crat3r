@@ -1,0 +1,40 @@
+#version 460
+
+#extension GL_EXT_ray_tracing : enable
+#extension GL_EXT_shader_image_load_formatted : enable
+
+layout(binding = 0) uniform accelerationStructureEXT topLevelAS;
+layout(binding = 1) uniform image2D imageResult;
+layout(binding = 2) uniform sampler2D samplerNormal;
+layout(binding = 3) uniform sampler2D samplerDepth;
+
+layout(push_constant) uniform PushConstants {
+  mat4 viewProjInv;
+} pc;
+
+layout(location = 0) rayPayloadEXT vec3 hitValue;
+
+void main() {
+  const vec2 pixelCenter = vec2(gl_LaunchIDEXT.xy) + vec2(0.5);
+  const vec2 inUv = pixelCenter / vec2(gl_LaunchSizeEXT.xy);
+
+  const vec3 N = texture(samplerNormal, inUv).rgb;
+
+  // exit if reflection normal is short
+  if (dot(N, N) <= 0.9) {
+    imageStore(imageResult, ivec2(gl_LaunchIDEXT.xy), vec4(0.0));
+    return;
+  }
+
+  // TODO: Assignment 4.4
+  // First, reconstruct the world position by constructing the clip-space position from the screen UV-coordinates
+  // and the depth value from the depth texture (keep in mind that this application is using reverse-Z!), then
+  // unproject it using the inverse view projection matrix. Next, obtain the viewing direction from the inverse view 
+  // projection matrix as well, and reflect it around the reflection normal. Then, call 'traceRayEXT' to dispatch 
+  // the ray tracing operation. This time, do not offset the start position in the normal direction, but set a 
+  // non-zero value for tMin to prevent self-reflection. You might not be able to find a constant value for tMin
+  // that prevents both floating reflections close to the camera and self-reflection on distant objects. Instead,
+  // it is probably a good idea to make it depend on the distance to the camera.
+
+  imageStore(imageResult, ivec2(gl_LaunchIDEXT.xy), vec4(inUv, 0.0, 1.0));
+}

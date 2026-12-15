@@ -83,9 +83,9 @@ struct Scene final {
         bool hasBakedAo;
 
         enum class AlphaMode {
-            Opaque,
-            Mask,
-            Blend,
+            Opaque = 0,
+            Mask = 1,
+            Blend = 2,
         };
         AlphaMode alphaMode;
         float alphaCutoff;

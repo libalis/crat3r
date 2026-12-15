@@ -44,6 +44,7 @@ class VulkanApp final {
     VkCommandPool getCommandPool() const { return m_commandPool; }
     VmaAllocator getAllocator() const { return m_allocator; }
 
+    VkImage getRenderTargetImage() const { return m_frameImage; }
     VkImageView getRenderTargetImageView() const { return m_frameImageViewSRGB; }
     VkFormat getRenderTargetFormat() const { return m_frameFormat; }
     VkExtent2D getRenderTargetExtent() const { return m_windowSize; }
