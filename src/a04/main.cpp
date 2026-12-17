@@ -1,3 +1,4 @@
+#include <iostream>
 #include <volk.h>
 #include <vulkan/vulkan_core.h>
 
@@ -185,6 +186,14 @@ class Assignment final {
         // TODO: Assignment 4.x
         // Destroy and free any ressources you have created.
 
+        // 4.1
+        for(auto& as : blasHandles)
+            vkDestroyAccelerationStructureKHR(device, as, nullptr);
+        for(auto& buf : blasBuffers)
+            buf.deinit(allocator);
+        vkDestroyAccelerationStructureKHR(device, tlasHandle, nullptr);
+        tlasBuffer.deinit(allocator);
+
         vkDestroyDescriptorPool(device, m_descriptorPool, nullptr);
 
         m_environmentImage.deinit(allocator);
@@ -271,6 +280,14 @@ class Assignment final {
 
     // TODO: Assignment 4.x
     // Add any other necessary class members here.
+
+    // 4.1
+    VkPhysicalDeviceAccelerationStructurePropertiesKHR asProperties;
+    VkPhysicalDeviceRayTracingPipelinePropertiesKHR rtProperties;
+    std::vector<Buffer> blasBuffers;
+    std::vector<VkAccelerationStructureKHR> blasHandles;
+    Buffer tlasBuffer;
+    VkAccelerationStructureKHR tlasHandle;
 
     Image m_raytraceTargetImage;
     VkImageView m_raytraceTargetImageView;
@@ -936,7 +953,7 @@ class Assignment final {
             m_vertexBuffers.push_back(uploadBufferWithStaging(
                 mesh.vertices.data(),
                 size,
-                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
             ));
         }
     }
@@ -954,7 +971,7 @@ class Assignment final {
             m_indexBuffers.push_back(uploadBufferWithStaging(
                 mesh.indices.data(),
                 size,
-                VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+                VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
             ));
         }
     }
@@ -1158,6 +1175,35 @@ class Assignment final {
         // contents of these structs to the console to get a feel for what your GPU supports and requires.
         //
         // [ New functions: vkGetPhysicalDeviceProperties2 ]
+
+        asProperties = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR,
+        };
+        rtProperties = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR,
+            .pNext = &asProperties,
+        };
+        VkPhysicalDeviceProperties2 physicalDeviceProperties{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &rtProperties,
+        };
+        vkGetPhysicalDeviceProperties2(m_app.getPhysicalDevice(), &physicalDeviceProperties);
+        std::cout << "maxGeometryCount:                                           " << asProperties.maxGeometryCount << std::endl;
+        std::cout << "maxInstanceCount:                                           " << asProperties.maxInstanceCount << std::endl;
+        std::cout << "maxPrimitiveCount:                                          " << asProperties.maxPrimitiveCount << std::endl;
+        std::cout << "maxPerStageDescriptorAccelerationStructures:                " << asProperties.maxPerStageDescriptorAccelerationStructures << std::endl;
+        std::cout << "maxPerStageDescriptorUpdateAfterBindAccelerationStructures: " << asProperties.maxPerStageDescriptorUpdateAfterBindAccelerationStructures << std::endl;
+        std::cout << "maxDescriptorSetAccelerationStructures:                     " << asProperties.maxDescriptorSetAccelerationStructures << std::endl;
+        std::cout << "maxDescriptorSetUpdateAfterBindAccelerationStructures:      " << asProperties.maxDescriptorSetUpdateAfterBindAccelerationStructures << std::endl;
+        std::cout << "minAccelerationStructureScratchOffsetAlignment:             " << asProperties.minAccelerationStructureScratchOffsetAlignment << std::endl;
+        std::cout << "shaderGroupHandleSize:                                      " << rtProperties.shaderGroupHandleSize << std::endl;
+        std::cout << "maxRayRecursionDepth:                                       " << rtProperties.maxRayRecursionDepth << std::endl;
+        std::cout << "maxShaderGroupStride:                                       " << rtProperties.maxShaderGroupStride << std::endl;
+        std::cout << "shaderGroupBaseAlignment:                                   " << rtProperties.shaderGroupBaseAlignment << std::endl;
+        std::cout << "shaderGroupHandleCaptureReplaySize:                         " << rtProperties.shaderGroupHandleCaptureReplaySize << std::endl;
+        std::cout << "maxRayDispatchInvocationCount:                              " << rtProperties.maxRayDispatchInvocationCount << std::endl;
+        std::cout << "shaderGroupHandleAlignment:                                 " << rtProperties.shaderGroupHandleAlignment << std::endl;
+        std::cout << "maxRayHitAttributeSize:                                     " << rtProperties.maxRayHitAttributeSize << std::endl;
     }
 
     void createBottomLevelAS() {
@@ -1172,6 +1218,66 @@ class Assignment final {
         // output buffers and acceleration structure handles in new vectors.
 
         const uint32_t numMeshes = m_scene.meshes.size();
+
+        blasBuffers.resize(numMeshes);
+        blasHandles.resize(numMeshes);
+
+        for(uint32_t i = 0; i < numMeshes; i++) {
+            Scene::Mesh mesh = m_scene.meshes[i];
+
+            VkBufferDeviceAddressInfo bufferDeviceAddressInfo{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+                .pNext = nullptr,
+                .buffer = m_vertexBuffers[i].buffer
+            };
+            VkDeviceAddress vertexBufferDeviceAddress = vkGetBufferDeviceAddress(m_app.getDevice(), &bufferDeviceAddressInfo);
+
+            bufferDeviceAddressInfo = {
+                .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+                .pNext = nullptr,
+                .buffer = m_indexBuffers[i].buffer
+            };
+            VkDeviceAddress indexBufferDeviceAddress = vkGetBufferDeviceAddress(m_app.getDevice(), &bufferDeviceAddressInfo);
+
+            VkAccelerationStructureGeometryTrianglesDataKHR asGeometryTrianglesData{
+                .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+                .pNext = nullptr,
+                .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
+                .vertexData = VkDeviceOrHostAddressConstKHR{.deviceAddress = vertexBufferDeviceAddress},
+                .vertexStride = sizeof(Scene::Vertex),
+                .maxVertex = static_cast<uint32_t>(mesh.vertices.size()) - 1,
+                .indexType = VK_INDEX_TYPE_UINT32,
+                .indexData = VkDeviceOrHostAddressConstKHR{.deviceAddress = indexBufferDeviceAddress}
+            };
+
+            VkAccelerationStructureGeometryDataKHR asGeometryData = {
+                .triangles = asGeometryTrianglesData
+            };
+
+            VkAccelerationStructureGeometryKHR asGeometry{
+                .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+                .pNext = nullptr,
+                .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+                .geometry = asGeometryData,
+                .flags =  m_scene.materials[mesh.materialIdx].alphaMode == Scene::Material::AlphaMode::Opaque ? VK_GEOMETRY_OPAQUE_BIT_KHR : VkGeometryFlagsKHR(0)
+            };
+
+            VkAccelerationStructureBuildRangeInfoKHR asBuildRangeInfo{
+                .primitiveCount = static_cast<uint32_t>(mesh.indices.size()) / 3,
+                .primitiveOffset = 0,
+                .firstVertex = 0,
+                .transformOffset = 0
+            };
+
+            VK_CHECK(buildAccelerationStructure(
+                VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+                0,
+                asGeometry,
+                asBuildRangeInfo,
+                blasBuffers[i],
+                blasHandles[i]
+            ));
+        }
     }
 
     void createTopLevelAS() {
@@ -1189,6 +1295,78 @@ class Assignment final {
         // and build range info, this time for instances and have it reference your instance buffer. Finally,
         // call 'buildAccelerationStructure', this time with 'VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR'.
         // Store the TLAS buffer and handle as member variables.
+
+        std::vector<VkAccelerationStructureInstanceKHR> asInstance;
+        asInstance.reserve(m_scene.nodes.size());
+        m_scene.traverseNodes([&](const glm::mat4& transform, uint32_t meshIdx){
+            VkTransformMatrixKHR vkMatrix;
+            std::memcpy(&vkMatrix, glm::value_ptr(glm::transpose(transform)), sizeof(VkTransformMatrixKHR));
+
+            VkGeometryInstanceFlagsKHR flags = 0;
+            if(m_scene.materials[m_scene.meshes[meshIdx].materialIdx].twosided) {
+                flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+            }
+
+            VkAccelerationStructureDeviceAddressInfoKHR asDeviceAddressInfo{
+                .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
+                .pNext = nullptr,
+                .accelerationStructure = blasHandles[meshIdx]
+            };
+            VkDeviceAddress deviceAddress = vkGetAccelerationStructureDeviceAddressKHR(m_app.getDevice(), &asDeviceAddressInfo);
+
+            asInstance.push_back(VkAccelerationStructureInstanceKHR{
+                .transform = vkMatrix,
+                .instanceCustomIndex = meshIdx,
+                .mask = 0xFF,
+                .flags = flags,
+                .accelerationStructureReference = deviceAddress
+            });
+        });
+
+        Buffer asInstanceBuffer = uploadBufferWithStaging(asInstance.data(), asInstance.size() * sizeof(VkAccelerationStructureInstanceKHR), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+
+        VkBufferDeviceAddressInfo bufferDeviceAddressInfo{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+            .pNext = nullptr,
+            .buffer = asInstanceBuffer.buffer
+        };
+        VkDeviceAddress deviceAddress = vkGetBufferDeviceAddress(m_app.getDevice(), &bufferDeviceAddressInfo);
+
+        VkAccelerationStructureGeometryInstancesDataKHR asGeometryInstancesData{
+            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
+            .pNext = nullptr,
+            .arrayOfPointers = VK_FALSE,
+            .data = VkDeviceOrHostAddressConstKHR{.deviceAddress = deviceAddress}
+        };
+
+        VkAccelerationStructureGeometryDataKHR asGeometryData = {
+            .instances = asGeometryInstancesData
+        };
+
+        VkAccelerationStructureGeometryKHR asGeometry{
+            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+            .pNext = nullptr,
+            .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
+            .geometry = asGeometryData
+        };
+
+        VkAccelerationStructureBuildRangeInfoKHR asBuildRangeInfo{
+            .primitiveCount = static_cast<uint32_t>(asInstance.size()),
+            .primitiveOffset = 0,
+            .firstVertex = 0,
+            .transformOffset = 0
+        };
+
+        VK_CHECK(buildAccelerationStructure(
+            VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+            0,
+            asGeometry,
+            asBuildRangeInfo,
+            tlasBuffer,
+            tlasHandle
+        ));
+
+        asInstanceBuffer.deinit(m_app.getAllocator());
     }
 
     VkResult buildAccelerationStructure(
@@ -1213,7 +1391,111 @@ class Assignment final {
         // [ New functions: vkGetAccelerationStructureBuildSizesKHR, vkCreateAccelerationStructureKHR,
         //                  vkCmdBuildAccelerationStructuresKHR ]
 
-        return VK_SUCCESS;
+        VkAccelerationStructureBuildGeometryInfoKHR asBuildGeometryInfo{
+            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+            .pNext = nullptr,
+            .type = type,
+            .flags = flags,
+            .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+            .srcAccelerationStructure = VK_NULL_HANDLE,
+            .geometryCount = 1,
+            .pGeometries = &geometry,
+            .ppGeometries = NULL
+        };
+
+        VkAccelerationStructureBuildSizesInfoKHR asBuildSizesInfoKHR{
+            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR,
+            .pNext = nullptr
+        };
+
+        vkGetAccelerationStructureBuildSizesKHR(
+            m_app.getDevice(),
+            VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+            &asBuildGeometryInfo,
+            &range.primitiveCount,
+            &asBuildSizesInfoKHR
+        );
+
+        outBuffer.init(m_app.getAllocator(), asBuildSizesInfoKHR.accelerationStructureSize, VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+        const VkDeviceSize scratchAlignment = asProperties.minAccelerationStructureScratchOffsetAlignment;
+
+        Buffer scratchBuffer;
+        scratchBuffer.init(m_app.getAllocator(), asBuildSizesInfoKHR.buildScratchSize + scratchAlignment, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+        VkAccelerationStructureCreateInfoKHR asCreateInfo{
+            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
+            .pNext = nullptr,
+            .createFlags = 0,
+            .buffer = outBuffer.buffer,
+            .offset = 0,
+            .size = asBuildSizesInfoKHR.accelerationStructureSize,
+            .type = type,
+            .deviceAddress = 0
+        };
+        VK_CHECK(vkCreateAccelerationStructureKHR(m_app.getDevice(), &asCreateInfo, nullptr, &outHandle));
+
+        asBuildGeometryInfo.dstAccelerationStructure = outHandle;
+
+        VkBufferDeviceAddressInfo bufferDeviceAddressInfo{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+            .pNext = nullptr,
+            .buffer = scratchBuffer.buffer
+        };
+        VkDeviceAddress scratchBufferDeviceAddress = (vkGetBufferDeviceAddress(m_app.getDevice(), &bufferDeviceAddressInfo) + scratchAlignment - 1) & ~(scratchAlignment - 1);
+
+        VkDeviceOrHostAddressKHR scratchBufferDeviceOrHostAddress{
+            .deviceAddress = scratchBufferDeviceAddress
+        };
+        asBuildGeometryInfo.scratchData = scratchBufferDeviceOrHostAddress;
+
+        VkResult result = m_app.executeSingleTimeCommand([&](VkCommandBuffer commandBuffer){
+            // Synchronization:
+            // - Geometry upload or compute → BLAS build
+            // - BLAS build → TLAS build
+            const VkMemoryBarrier2 barrier{
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT |
+                                VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT |
+                                 VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+                .dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                .dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT |
+                                 VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR,
+            };
+            const VkDependencyInfo pDependencyInfo{
+                .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                .memoryBarrierCount = 1,
+                .pMemoryBarriers = &barrier
+            };
+            vkCmdPipelineBarrier2(commandBuffer, &pDependencyInfo);
+
+            const VkAccelerationStructureBuildRangeInfoKHR* pRange = &range;
+            vkCmdBuildAccelerationStructuresKHR(commandBuffer, 1, &asBuildGeometryInfo, &pRange);
+
+            // Synchronization:
+            // - TLAS build → shaders that trace rays
+            if(type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR) {
+                const VkMemoryBarrier2 traceBarrier{
+                    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                    .srcStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                    .srcAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+                    .dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                    VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+                    .dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR,
+                };
+                const VkDependencyInfo traceDependency{
+                    .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                    .memoryBarrierCount = 1,
+                    .pMemoryBarriers = &traceBarrier,
+                };
+                vkCmdPipelineBarrier2(commandBuffer, &traceDependency);
+            }
+        });
+
+        scratchBuffer.deinit(m_app.getAllocator());
+
+        return result;
     }
 
     void createRaytraceDescriptorSetLayout() {
