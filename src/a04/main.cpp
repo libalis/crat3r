@@ -194,10 +194,16 @@ class Assignment final {
         vkDestroyAccelerationStructureKHR(device, tlasHandle, nullptr);
         tlasBuffer.deinit(allocator);
 
+        // 4.3
+        vkDestroyDescriptorSetLayout(device, m_raytraceDescriptorSetLayout, nullptr);
+        vkDestroyPipelineLayout(device, m_raytracePipelineLayout, nullptr);
+        vkDestroyPipeline(device, m_raytracePipeline, nullptr);
+        rayTracingBuffer.deinit(allocator);
+
         vkDestroyDescriptorPool(device, m_descriptorPool, nullptr);
 
-        m_environmentImage.deinit(allocator);
         vkDestroyImageView(device, m_environmentImageView, nullptr);
+        m_environmentImage.deinit(allocator);
 
         vkDestroySampler(device, m_textureSampler, nullptr);
         for (const auto& imageView : m_textureImageViews)
@@ -288,6 +294,15 @@ class Assignment final {
     std::vector<VkAccelerationStructureKHR> blasHandles;
     Buffer tlasBuffer;
     VkAccelerationStructureKHR tlasHandle;
+
+    // 4.3
+    VkDescriptorSetLayout m_raytraceDescriptorSetLayout;
+    VkPipelineLayout m_raytracePipelineLayout;
+    VkPipeline m_raytracePipeline;
+    size_t m_rayTracingGroupCount;
+    VkDescriptorSet m_raytraceDescriptorSet;
+    Buffer rayTracingBuffer;
+    std::vector<VkStridedDeviceAddressRegionKHR> regions;
 
     Image m_raytraceTargetImage;
     VkImageView m_raytraceTargetImageView;
@@ -1515,6 +1530,47 @@ class Assignment final {
         // | 3       | combined image sampler | 1     | raygen | rendered depth image             |
         // | 4       | combined image sampler | 1     | miss   | environment map                  |
 
+        const std::array layoutBindings = {
+            VkDescriptorSetLayoutBinding{
+                .binding = 0,
+                .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_ALL
+            },
+            VkDescriptorSetLayoutBinding{
+                .binding = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_RAYGEN_BIT_KHR
+            },
+            VkDescriptorSetLayoutBinding{
+                .binding = 2,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_RAYGEN_BIT_KHR
+            },
+            VkDescriptorSetLayoutBinding{
+                .binding = 3,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_RAYGEN_BIT_KHR
+            },
+            VkDescriptorSetLayoutBinding{
+                .binding = 4,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_MISS_BIT_KHR
+            }
+        };
+
+        const VkDescriptorSetLayoutCreateInfo layoutInfo{
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .bindingCount = layoutBindings.size(),
+            .pBindings = layoutBindings.data(),
+        };
+
+        VK_CHECK(vkCreateDescriptorSetLayout(m_app.getDevice(), &layoutInfo, nullptr, &m_raytraceDescriptorSetLayout));
+
         // TODO: Assignment 4.5
         // Add these descriptors to the layout for mesh and material data:
         //  | Binding | Type                   | Count | Stages      | Description                      |
@@ -1534,6 +1590,22 @@ class Assignment final {
         // Create a pipeline layout for the ray tracing pipeline with the above descriptor set layout
         // and a push constant range for 'RtxPushConstants' in the raygen shader.
 
+        const VkPushConstantRange pushConstantRange{
+            .stageFlags = VK_SHADER_STAGE_RAYGEN_BIT_KHR,
+            .offset = 0,
+            .size = sizeof(RtxPushConstants)
+        };
+
+        const VkPipelineLayoutCreateInfo pipelineLayoutInfo{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            .setLayoutCount = 1,
+            .pSetLayouts = &m_raytraceDescriptorSetLayout,
+            .pushConstantRangeCount = 1,
+            .pPushConstantRanges = &pushConstantRange
+        };
+
+        VK_CHECK(vkCreatePipelineLayout(m_app.getDevice(), &pipelineLayoutInfo, nullptr, &m_raytracePipelineLayout));
+
         // TODO: Assignment 4.5
         // Add the second per-frame descriptor set layout to the pipeline layout.
     }
@@ -1548,6 +1620,87 @@ class Assignment final {
         //
         // [ New functions: vkCreateRayTracingPipelinesKHR ]
 
+        const auto raychitShaderCode = Fs::readFile("shaders/a04/raychit.rchit.spv");
+        const auto raygenShaderCode = Fs::readFile("shaders/a04/raygen.rgen.spv");
+        const auto raymissShaderCode = Fs::readFile("shaders/a04/raymiss.rmiss.spv");
+
+        const VkShaderModule raychitShaderModule = createShaderModule(m_app.getDevice(), raychitShaderCode);
+        const VkShaderModule raygenShaderModule = createShaderModule(m_app.getDevice(), raygenShaderCode);
+        const VkShaderModule raymissShaderModule = createShaderModule(m_app.getDevice(), raymissShaderCode);
+
+        const VkPipelineShaderStageCreateInfo raychitShaderStageInfo{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR,
+            .module = raychitShaderModule,
+            .pName = "main"
+        };
+
+        const VkPipelineShaderStageCreateInfo raygenShaderStageInfo{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_RAYGEN_BIT_KHR,
+            .module = raygenShaderModule,
+            .pName = "main"
+        };
+
+        const VkPipelineShaderStageCreateInfo raymissShaderStageInfo{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_MISS_BIT_KHR,
+            .module = raymissShaderModule,
+            .pName = "main"
+        };
+
+        const std::array shaderStages = {
+            raychitShaderStageInfo,
+            raygenShaderStageInfo,
+            raymissShaderStageInfo
+        };
+
+        const std::array rayTracingShaderGroupCreateInfoKHR = {
+            VkRayTracingShaderGroupCreateInfoKHR{
+                .sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
+                .type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR,
+                .generalShader = 1,
+                .closestHitShader = VK_SHADER_UNUSED_KHR,
+                .anyHitShader = VK_SHADER_UNUSED_KHR,
+                .intersectionShader = VK_SHADER_UNUSED_KHR
+            },
+            VkRayTracingShaderGroupCreateInfoKHR{
+                .sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
+                .type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR,
+                .generalShader = 2,
+                .closestHitShader = VK_SHADER_UNUSED_KHR,
+                .anyHitShader = VK_SHADER_UNUSED_KHR,
+                .intersectionShader = VK_SHADER_UNUSED_KHR
+            },
+            VkRayTracingShaderGroupCreateInfoKHR{
+                .sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
+                .type = VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR,
+                .generalShader = VK_SHADER_UNUSED_KHR,
+                .closestHitShader = 0,
+                .anyHitShader = VK_SHADER_UNUSED_KHR,
+                .intersectionShader = VK_SHADER_UNUSED_KHR
+            }
+        };
+
+        m_rayTracingGroupCount = rayTracingShaderGroupCreateInfoKHR.size();
+
+       const VkRayTracingPipelineCreateInfoKHR rayTracingPipelineCreateInfoKHR{
+            .sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR,
+            .stageCount = shaderStages.size(),
+            .pStages = shaderStages.data(),
+            .groupCount = rayTracingShaderGroupCreateInfoKHR.size(),
+            .pGroups = rayTracingShaderGroupCreateInfoKHR.data(),
+            .maxPipelineRayRecursionDepth = 1,
+            .layout = m_raytracePipelineLayout
+       };
+
+        VK_CHECK(vkCreateRayTracingPipelinesKHR(m_app.getDevice(), VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &rayTracingPipelineCreateInfoKHR,
+            nullptr, &m_raytracePipeline));
+
+        vkDestroyShaderModule(m_app.getDevice(), raychitShaderModule, nullptr);
+        vkDestroyShaderModule(m_app.getDevice(), raygenShaderModule, nullptr);
+        vkDestroyShaderModule(m_app.getDevice(), raymissShaderModule, nullptr);
+
         // TODO: Assignment 4.6
         // Add a second miss shader for shadow rays ('rayshadow.rmiss'). Create another shader module, shader stage,
         // and shader group, and add them to the pipeline creation. It is most convenient if the shadow miss group
@@ -1557,10 +1710,6 @@ class Assignment final {
         // Add another stage for the anyhit shader. There is no need to add another shader group. Simply set the
         // 'anyHitShader' field for the existing hit group. As the shader is added to an existing group, there
         // is no need to update the shader binding table.
-
-        const auto rgenShaderCode = Fs::readFile("shaders/a04/raygen.rgen.spv");
-        const auto rmissShaderCode = Fs::readFile("shaders/a04/raymiss.rmiss.spv");
-        const auto rchitShaderCode = Fs::readFile("shaders/a04/raychit.rchit.spv");
     }
 
     void createRaytraceShaderBindingTable() {
@@ -1598,6 +1747,47 @@ class Assignment final {
         // to the group handle alignment.
         //
         // [ New functions: vkGetRayTracingShaderGroupHandlesKHR ]
+
+        const uint32_t shaderGroupHandleSize = rtProperties.shaderGroupHandleSize;
+        std::vector<std::byte> shaderGroups(m_rayTracingGroupCount * shaderGroupHandleSize);
+        VK_CHECK(vkGetRayTracingShaderGroupHandlesKHR(m_app.getDevice(), m_raytracePipeline, 0, m_rayTracingGroupCount, m_rayTracingGroupCount * shaderGroupHandleSize, shaderGroups.data()));
+
+        const uint32_t shaderGroupHandleAlignment = rtProperties.shaderGroupHandleAlignment;
+        const uint32_t shaderGroupBaseAlignment = rtProperties.shaderGroupBaseAlignment;
+        const uint32_t stride = alignUp(shaderGroupHandleSize, shaderGroupHandleAlignment);
+        std::vector<uint32_t> offsets;
+        offsets.push_back(0);
+        for(size_t i = 1; i < m_rayTracingGroupCount; i++) {
+            offsets.push_back(alignUp(offsets[i - 1] + stride, shaderGroupBaseAlignment));
+        }
+        const uint32_t size = alignUp(offsets[m_rayTracingGroupCount - 1] + stride, shaderGroupBaseAlignment);
+        rayTracingBuffer.init(m_app.getAllocator(), static_cast<VkDeviceSize>(size), VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        void* mapped;
+        VK_CHECK(vmaMapMemory(m_app.getAllocator(), rayTracingBuffer.allocation, &mapped));
+        for(size_t i = 0; i < m_rayTracingGroupCount; i++) {
+            std::memcpy(static_cast<std::byte*>(mapped) + offsets[i], static_cast<std::byte*>(shaderGroups.data()) + i * shaderGroupHandleSize, shaderGroupHandleSize);
+        }
+        vmaUnmapMemory(m_app.getAllocator(), rayTracingBuffer.allocation);
+        // TODO: deinit buffer
+
+        VkBufferDeviceAddressInfo bufferDeviceAddressInfo{
+            .sType  = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+            .buffer = rayTracingBuffer.buffer
+        };
+        VkDeviceAddress deviceAddress = vkGetBufferDeviceAddress(m_app.getDevice(), &bufferDeviceAddressInfo);
+
+        for(size_t i = 0; i < m_rayTracingGroupCount; i++) {
+            regions.push_back(VkStridedDeviceAddressRegionKHR{
+                .deviceAddress = deviceAddress + offsets[i],
+                .stride = stride,
+                .size = stride
+            });
+        }
+        regions.push_back(VkStridedDeviceAddressRegionKHR{
+            .deviceAddress = 0,
+            .stride = 0,
+            .size = 0
+        });
 
         // TODO: Assignment 4.6
         // Add the fourth group handle to the shader binding table. The new layout should be as follows:
@@ -1642,8 +1832,8 @@ class Assignment final {
     }
 
     void freeRaytraceTargetImage() {
-        m_raytraceTargetImage.deinit(m_app.getAllocator());
         vkDestroyImageView(m_app.getDevice(), m_raytraceTargetImageView, nullptr);
+        m_raytraceTargetImage.deinit(m_app.getAllocator());
     }
 
     void createRaytraceMeshBuffer() {
@@ -1905,6 +2095,15 @@ class Assignment final {
         // change on resize, the writing of these is seperated into 'updateRaytraceDescriptorSet'. Implement
         // that function and call it here after allocating the descriptor set.
 
+        const VkDescriptorSetAllocateInfo allocInfo{
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            .descriptorPool = m_descriptorPool,
+            .descriptorSetCount = 1,
+            .pSetLayouts = &m_raytraceDescriptorSetLayout
+        };
+        VK_CHECK(vkAllocateDescriptorSets(m_app.getDevice(), &allocInfo, &m_raytraceDescriptorSet));
+        updateRaytraceDescriptorSet();
+
         // TODO: Assignment 4.5
         // Now, create the per-frame descriptor sets for the ray tracing pipeline. Then, write the uniform
         // buffers to them. You may simply reuse the per-frame uniform buffers from the rasterization pipeline,
@@ -1917,6 +2116,84 @@ class Assignment final {
         // (m_reflectNormalImageView), depth (m_depthImageView), and environment (m_environmentImageView)
         // image views and samplers to the ray trace descriptor set. Keep in mind that a storage image
         // does not need a sampler.
+
+        const VkWriteDescriptorSetAccelerationStructureKHR writeDescriptorSetAccelerationStructureKHR{
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
+            .accelerationStructureCount = 1,
+            .pAccelerationStructures = &tlasHandle
+        };
+
+        const VkDescriptorImageInfo imageInfoRaytrace{
+            .imageView = m_raytraceTargetImageView,
+            .imageLayout = VK_IMAGE_LAYOUT_GENERAL
+        };
+
+        const VkDescriptorImageInfo imageInfoReflectionNormal{
+            .sampler = m_textureSampler,
+            .imageView = m_normalImageView,
+            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        };
+
+        const VkDescriptorImageInfo imageInfoDepth{
+            .sampler = m_textureSampler,
+            .imageView = m_depthImageView,
+            .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+        };
+
+        const VkDescriptorImageInfo imageInfoEnvironment{
+            .sampler = m_textureSampler,
+            .imageView = m_environmentImageView,
+            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        };
+
+        const std::array descriptorWrites = {
+            VkWriteDescriptorSet{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .pNext = &writeDescriptorSetAccelerationStructureKHR,
+                .dstSet = m_raytraceDescriptorSet,
+                .dstBinding = 0,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
+            },
+            VkWriteDescriptorSet{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = m_raytraceDescriptorSet,
+                .dstBinding = 1,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                .pImageInfo = &imageInfoRaytrace
+            },
+            VkWriteDescriptorSet{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = m_raytraceDescriptorSet,
+                .dstBinding = 2,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .pImageInfo = &imageInfoReflectionNormal
+            },
+            VkWriteDescriptorSet{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = m_raytraceDescriptorSet,
+                .dstBinding = 3,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .pImageInfo = &imageInfoDepth
+            },
+            VkWriteDescriptorSet{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = m_raytraceDescriptorSet,
+                .dstBinding = 4,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .pImageInfo = &imageInfoEnvironment
+            }
+        };
+
+        vkUpdateDescriptorSets(m_app.getDevice(), descriptorWrites.size(), descriptorWrites.data(), 0, nullptr);
 
         // TODO: Assignment 4.5
         // Additionally, write the 'RtxMesh' storage buffer and texture array to this descriptor set. Now, for
@@ -2257,6 +2534,88 @@ class Assignment final {
         //
         // [ New functions: vkCmdPipelineBarrier2, vkCmdTraceRaysKHR ]
 
+        const std::array imageBarriers = {
+            // previous frame compose fragment shader -> ray tracer
+            VkImageMemoryBarrier2{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                .srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                .srcAccessMask = VK_ACCESS_2_SHADER_READ_BIT,
+                .dstStageMask = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+                .dstAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = m_raytraceTargetImage.image,
+                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
+            },
+            // hdr color image: forward render pass -> ray tracer
+            VkImageMemoryBarrier2{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                .dstStageMask = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+                .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
+                .newLayout = VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = m_normalImage.image,
+                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
+            },
+            // depth image: forward render pass -> ray tracer
+            VkImageMemoryBarrier2{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                .srcStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                .srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                .dstStageMask = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
+                .newLayout = VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = m_depthImage.image,
+                .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}
+            },
+        };
+
+        const VkDependencyInfo dependencyInfo{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .imageMemoryBarrierCount = imageBarriers.size(),
+            .pImageMemoryBarriers = imageBarriers.data(),
+        };
+
+        vkCmdPipelineBarrier2(commandBuffer, &dependencyInfo);
+
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, m_raytracePipeline);
+
+        vkCmdBindDescriptorSets(
+            commandBuffer,
+            VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR,
+            m_raytracePipelineLayout,
+            0,
+            1,
+            &m_raytraceDescriptorSet,
+            0,
+            nullptr
+        );
+
+        const RtxPushConstants pushConstants{
+            .viewProjInv = glm::inverse(m_app.getProjMat() * m_app.getViewMat())
+        };
+
+        vkCmdPushConstants(
+            commandBuffer,
+            m_raytracePipelineLayout,
+            VK_SHADER_STAGE_RAYGEN_BIT_KHR,
+            0,
+            sizeof(RtxPushConstants),
+            &pushConstants
+        );
+
+        const VkExtent2D extent = m_app.getRenderTargetExtent();
+        vkCmdTraceRaysKHR(commandBuffer, &regions[0], &regions[1], &regions[2], &regions[3], static_cast<float>(extent.width), static_cast<float>(extent.height), 1.f);
+
         // TODO: Assignment 4.5
         // Additionally, bind the per-frame descriptor set.
     }
@@ -2299,20 +2658,19 @@ class Assignment final {
                 .image = m_colorImage.image,
                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
             },
-            // depth image: forward render pass -> fragment shader
+            // ray tracing pipeline -> the compose pass
             VkImageMemoryBarrier2{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-                .srcStageMask =
-                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-                .srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                .srcStageMask = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+                .srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT,
                 .dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                 .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-                .oldLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
+                .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
                 .newLayout = VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = m_depthImage.image,
-                .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1},
+                .image = m_raytraceTargetImage.image,
+                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
             },
         };
 
