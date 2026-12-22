@@ -1,3 +1,5 @@
+#include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <volk.h>
 #include <vulkan/vulkan_core.h>
@@ -200,6 +202,10 @@ class Assignment final {
         vkDestroyPipeline(device, m_raytracePipeline, nullptr);
         rayTracingBuffer.deinit(allocator);
 
+        // 4.5
+        vkDestroyDescriptorSetLayout(device, m_raytraceClosestHitDescriptorSetLayout, nullptr);
+        m_rtxMeshBuffer.deinit(allocator);
+
         vkDestroyDescriptorPool(device, m_descriptorPool, nullptr);
 
         vkDestroyImageView(device, m_environmentImageView, nullptr);
@@ -300,9 +306,13 @@ class Assignment final {
     VkPipelineLayout m_raytracePipelineLayout;
     VkPipeline m_raytracePipeline;
     size_t m_rayTracingGroupCount;
-    VkDescriptorSet m_raytraceDescriptorSet;
+    std::vector<VkDescriptorSet> m_raytraceDescriptorSets;
     Buffer rayTracingBuffer;
     std::vector<VkStridedDeviceAddressRegionKHR> regions;
+
+    // 4.5
+    VkDescriptorSetLayout m_raytraceClosestHitDescriptorSetLayout;
+    Buffer m_rtxMeshBuffer;
 
     Image m_raytraceTargetImage;
     VkImageView m_raytraceTargetImageView;
@@ -1560,6 +1570,18 @@ class Assignment final {
                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                 .descriptorCount = 1,
                 .stageFlags = VK_SHADER_STAGE_MISS_BIT_KHR
+            },
+            VkDescriptorSetLayoutBinding{
+                .binding = 5,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR
+            },
+            VkDescriptorSetLayoutBinding{
+                .binding = 6,
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .descriptorCount = static_cast<uint32_t>(m_scene.textures.size()),
+                .stageFlags = VK_SHADER_STAGE_ANY_HIT_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR
             }
         };
 
@@ -1583,6 +1605,21 @@ class Assignment final {
         // Additionally, we will require a second per-frame descriptor set for the ray tracing pipeline. This
         // will hold just a single uniform buffer containing the lighting parameters for the closest hit shader.
         // Create this descriptor set layout here as well.
+
+        VkDescriptorSetLayoutBinding descriptorSetLayoutBinding{
+            .binding = 0,
+            .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR
+        };
+
+        const VkDescriptorSetLayoutCreateInfo frameLayoutInfo{
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .bindingCount = 1,
+            .pBindings = &descriptorSetLayoutBinding,
+        };
+
+        VK_CHECK(vkCreateDescriptorSetLayout(m_app.getDevice(), &frameLayoutInfo, nullptr, &m_raytraceClosestHitDescriptorSetLayout));
     }
 
     void createRaytracePipelineLayout() {
@@ -1590,24 +1627,26 @@ class Assignment final {
         // Create a pipeline layout for the ray tracing pipeline with the above descriptor set layout
         // and a push constant range for 'RtxPushConstants' in the raygen shader.
 
+        // TODO: Assignment 4.5
+        // Add the second per-frame descriptor set layout to the pipeline layout.
+
         const VkPushConstantRange pushConstantRange{
             .stageFlags = VK_SHADER_STAGE_RAYGEN_BIT_KHR,
             .offset = 0,
             .size = sizeof(RtxPushConstants)
         };
 
+        const std::array setLayouts{m_raytraceDescriptorSetLayout, m_raytraceClosestHitDescriptorSetLayout};
+
         const VkPipelineLayoutCreateInfo pipelineLayoutInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-            .setLayoutCount = 1,
-            .pSetLayouts = &m_raytraceDescriptorSetLayout,
+            .setLayoutCount = setLayouts.size(),
+            .pSetLayouts = setLayouts.data(),
             .pushConstantRangeCount = 1,
-            .pPushConstantRanges = &pushConstantRange
+            .pPushConstantRanges = &pushConstantRange,
         };
 
         VK_CHECK(vkCreatePipelineLayout(m_app.getDevice(), &pipelineLayoutInfo, nullptr, &m_raytracePipelineLayout));
-
-        // TODO: Assignment 4.5
-        // Add the second per-frame descriptor set layout to the pipeline layout.
     }
 
     void createRaytracePipeline() {
@@ -1844,6 +1883,38 @@ class Assignment final {
         // address from the material buffers base address and the material index. Then upload the rtx mesh buffer
         // to a device local storage buffer. The custom index we set for the BLAS instances will then correspond
         // with the index of the respective `RtxMesh` in this mesh buffer.
+
+        VkBufferDeviceAddressInfo bufferDeviceAddressInfo{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+            .pNext = nullptr,
+            .buffer = m_materialsBuffer.buffer
+        };
+        VkDeviceAddress materialDeviceAddress = vkGetBufferDeviceAddress(m_app.getDevice(), &bufferDeviceAddressInfo);
+
+        std::vector<RtxMesh> meshes(m_scene.meshes.size());
+        for(uint32_t i = 0; i < m_scene.meshes.size(); i++) {
+            meshes[i].materialBufferAddress = materialDeviceAddress + m_scene.meshes[i].materialIdx * sizeof(Material);
+
+            bufferDeviceAddressInfo = {
+                .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+                .pNext = nullptr,
+                .buffer = m_vertexBuffers[i].buffer
+            };
+            VkDeviceAddress vertexBufferDeviceAddress = vkGetBufferDeviceAddress(m_app.getDevice(), &bufferDeviceAddressInfo);
+
+            meshes[i].vertexBufferAddress = vertexBufferDeviceAddress;
+
+            bufferDeviceAddressInfo = {
+                .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+                .pNext = nullptr,
+                .buffer = m_indexBuffers[i].buffer
+            };
+            VkDeviceAddress indexBufferDeviceAddress = vkGetBufferDeviceAddress(m_app.getDevice(), &bufferDeviceAddressInfo);
+
+            meshes[i].indexBufferAddress = indexBufferDeviceAddress;
+        }
+
+        m_rtxMeshBuffer = uploadBufferWithStaging(meshes.data(), meshes.size() * sizeof(RtxMesh), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     }
 
     void createDescriptorPool() {
@@ -2090,24 +2161,53 @@ class Assignment final {
     }
 
     void createRaytraceDescriptorSets() {
+        const uint32_t framesInFlight = m_app.getSwapchain().getMaxFramesInFlight();
+
         // TODO: Assignment 4.3
         // Create one descriptor set for the ray tracing pipeline. As this descriptor set uses images which
         // change on resize, the writing of these is seperated into 'updateRaytraceDescriptorSet'. Implement
         // that function and call it here after allocating the descriptor set.
 
-        const VkDescriptorSetAllocateInfo allocInfo{
+        std::vector<VkDescriptorSetLayout> layouts(framesInFlight, m_raytraceClosestHitDescriptorSetLayout);
+        layouts.insert(layouts.begin(), m_raytraceDescriptorSetLayout);
+
+        VkDescriptorSetAllocateInfo allocInfo {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = m_descriptorPool,
-            .descriptorSetCount = 1,
-            .pSetLayouts = &m_raytraceDescriptorSetLayout
+            .descriptorSetCount = static_cast<uint32_t>(layouts.size()),
+            .pSetLayouts = layouts.data()
         };
-        VK_CHECK(vkAllocateDescriptorSets(m_app.getDevice(), &allocInfo, &m_raytraceDescriptorSet));
+
+        m_raytraceDescriptorSets.resize(1 + framesInFlight);
+
+        VK_CHECK(vkAllocateDescriptorSets(m_app.getDevice(), &allocInfo, m_raytraceDescriptorSets.data()));
+
         updateRaytraceDescriptorSet();
 
         // TODO: Assignment 4.5
         // Now, create the per-frame descriptor sets for the ray tracing pipeline. Then, write the uniform
         // buffers to them. You may simply reuse the per-frame uniform buffers from the rasterization pipeline,
         // as they contain all the necessary information for lighting in the closest hit shader.
+
+        for(uint32_t i = 0; i < framesInFlight; i++) {
+            const VkDescriptorBufferInfo descriptorBufferInfo{
+                .buffer = m_frameUniformBuffers[i].buffer,
+                .offset = offsetof(ForwardUniformBuffer, camPos),
+                .range = VK_WHOLE_SIZE
+            };
+
+            VkWriteDescriptorSet writeDescriptorSet{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = m_raytraceDescriptorSets[1 + i],
+                .dstBinding = 0,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                .pBufferInfo = &descriptorBufferInfo
+            };
+
+            vkUpdateDescriptorSets(m_app.getDevice(), 1, &writeDescriptorSet, 0, nullptr);
+        }
     }
 
     void updateRaytraceDescriptorSet() {
@@ -2116,6 +2216,11 @@ class Assignment final {
         // (m_reflectNormalImageView), depth (m_depthImageView), and environment (m_environmentImageView)
         // image views and samplers to the ray trace descriptor set. Keep in mind that a storage image
         // does not need a sampler.
+
+        // TODO: Assignment 4.5
+        // Additionally, write the 'RtxMesh' storage buffer and texture array to this descriptor set. Now, for
+        // the first time, set the 'descriptorCount' field of the descriptor set write to a value greater than
+        // one in order to write multiple textures as an array to one descriptor.
 
         const VkWriteDescriptorSetAccelerationStructureKHR writeDescriptorSetAccelerationStructureKHR{
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
@@ -2146,18 +2251,31 @@ class Assignment final {
             .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
         };
 
+        const VkDescriptorBufferInfo bufferInfo{
+            .buffer = m_rtxMeshBuffer.buffer,
+            .offset = 0,
+            .range = VK_WHOLE_SIZE
+        };
+
+        std::vector<VkDescriptorImageInfo> imageInfoMaterialTextures(m_scene.textures.size());
+        for(uint32_t i = 0; i < m_scene.textures.size(); i++){
+            imageInfoMaterialTextures[i].sampler = m_textureSampler;
+            imageInfoMaterialTextures[i].imageView = m_textureImageViews[i];
+            imageInfoMaterialTextures[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        };
+
         const std::array descriptorWrites = {
             VkWriteDescriptorSet{
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 .pNext = &writeDescriptorSetAccelerationStructureKHR,
-                .dstSet = m_raytraceDescriptorSet,
+                .dstSet = m_raytraceDescriptorSets[0],
                 .dstBinding = 0,
                 .descriptorCount = 1,
                 .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
             },
             VkWriteDescriptorSet{
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = m_raytraceDescriptorSet,
+                .dstSet = m_raytraceDescriptorSets[0],
                 .dstBinding = 1,
                 .dstArrayElement = 0,
                 .descriptorCount = 1,
@@ -2166,7 +2284,7 @@ class Assignment final {
             },
             VkWriteDescriptorSet{
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = m_raytraceDescriptorSet,
+                .dstSet = m_raytraceDescriptorSets[0],
                 .dstBinding = 2,
                 .dstArrayElement = 0,
                 .descriptorCount = 1,
@@ -2175,7 +2293,7 @@ class Assignment final {
             },
             VkWriteDescriptorSet{
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = m_raytraceDescriptorSet,
+                .dstSet = m_raytraceDescriptorSets[0],
                 .dstBinding = 3,
                 .dstArrayElement = 0,
                 .descriptorCount = 1,
@@ -2184,21 +2302,34 @@ class Assignment final {
             },
             VkWriteDescriptorSet{
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = m_raytraceDescriptorSet,
+                .dstSet = m_raytraceDescriptorSets[0],
                 .dstBinding = 4,
                 .dstArrayElement = 0,
                 .descriptorCount = 1,
                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                 .pImageInfo = &imageInfoEnvironment
+            },
+            VkWriteDescriptorSet{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = m_raytraceDescriptorSets[0],
+                .dstBinding = 5,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .pBufferInfo = &bufferInfo
+            },
+            VkWriteDescriptorSet{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = m_raytraceDescriptorSets[0],
+                .dstBinding = 6,
+                .dstArrayElement = 0,
+                .descriptorCount = static_cast<uint32_t>(imageInfoMaterialTextures.size()),
+                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .pImageInfo = imageInfoMaterialTextures.data()
             }
         };
 
         vkUpdateDescriptorSets(m_app.getDevice(), descriptorWrites.size(), descriptorWrites.data(), 0, nullptr);
-
-        // TODO: Assignment 4.5
-        // Additionally, write the 'RtxMesh' storage buffer and texture array to this descriptor set. Now, for
-        // the first time, set the 'descriptorCount' field of the descriptor set write to a value greater than
-        // one in order to write multiple textures as an array to one descriptor.
     }
 
     //--------------------------------------------------------------------------------------------------
@@ -2534,6 +2665,9 @@ class Assignment final {
         //
         // [ New functions: vkCmdPipelineBarrier2, vkCmdTraceRaysKHR ]
 
+        // TODO: Assignment 4.5
+        // Additionally, bind the per-frame descriptor set.
+
         const std::array imageBarriers = {
             // previous frame compose fragment shader -> ray tracer
             VkImageMemoryBarrier2{
@@ -2589,13 +2723,15 @@ class Assignment final {
 
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, m_raytracePipeline);
 
+        std::array descriptorSets{m_raytraceDescriptorSets[0], m_raytraceDescriptorSets[1 + m_app.getSwapchain().getCurrentFrameIdx()]};
+
         vkCmdBindDescriptorSets(
             commandBuffer,
             VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR,
             m_raytracePipelineLayout,
             0,
-            1,
-            &m_raytraceDescriptorSet,
+            descriptorSets.size(),
+            descriptorSets.data(),
             0,
             nullptr
         );
@@ -2615,9 +2751,6 @@ class Assignment final {
 
         const VkExtent2D extent = m_app.getRenderTargetExtent();
         vkCmdTraceRaysKHR(commandBuffer, &regions[0], &regions[1], &regions[2], &regions[3], static_cast<float>(extent.width), static_cast<float>(extent.height), 1.f);
-
-        // TODO: Assignment 4.5
-        // Additionally, bind the per-frame descriptor set.
     }
 
     void recordCommandBufferCompose(VkCommandBuffer commandBuffer) {
