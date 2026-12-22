@@ -29,12 +29,31 @@ void main() {
   // TODO: Assignment 4.4
   // First, reconstruct the world position by constructing the clip-space position from the screen UV-coordinates
   // and the depth value from the depth texture (keep in mind that this application is using reverse-Z!), then
-  // unproject it using the inverse view projection matrix. Next, obtain the viewing direction from the inverse view 
-  // projection matrix as well, and reflect it around the reflection normal. Then, call 'traceRayEXT' to dispatch 
-  // the ray tracing operation. This time, do not offset the start position in the normal direction, but set a 
+  // unproject it using the inverse view projection matrix. Next, obtain the viewing direction from the inverse view
+  // projection matrix as well, and reflect it around the reflection normal. Then, call 'traceRayEXT' to dispatch
+  // the ray tracing operation. This time, do not offset the start position in the normal direction, but set a
   // non-zero value for tMin to prevent self-reflection. You might not be able to find a constant value for tMin
   // that prevents both floating reflections close to the camera and self-reflection on distant objects. Instead,
   // it is probably a good idea to make it depend on the distance to the camera.
 
-  imageStore(imageResult, ivec2(gl_LaunchIDEXT.xy), vec4(inUv, 0.0, 1.0));
+  vec2 ndc = inUv * 2.f - 1.f;
+
+  vec3 clipPosition = vec3(ndc, 1.f - texture(samplerDepth, inUv).r);
+
+  vec4 worldPosition4 = pc.viewProjInv * vec4(clipPosition, 1.f);
+  vec3 worldPosition = worldPosition4.xyz / worldPosition4.w;
+
+  vec4 nearPoint = pc.viewProjInv * vec4(ndc, 0.f, 1.f);
+  nearPoint /= nearPoint.w;
+
+  vec3 viewDirection = normalize(worldPosition.xyz - nearPoint.xyz);
+
+  vec3 normalizedN = normalize(N);
+  vec3 reflectedViewDirection = viewDirection - 2 * dot(viewDirection, normalizedN) * normalizedN;
+
+  float cameraDistance = length(worldPosition.xyz - nearPoint.xyz);
+
+  traceRayEXT(topLevelAS, gl_RayFlagsOpaqueEXT, 0xff, 0, 0, 0, worldPosition, 0.001f + cameraDistance * 0.0001f, reflectedViewDirection, 1e24f, 0);
+
+  imageStore(imageResult, ivec2(gl_LaunchIDEXT.xy), vec4(hitValue, 1.0));
 }
