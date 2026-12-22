@@ -380,6 +380,12 @@ class Assignment final {
                 .descriptorCount = 1,
                 .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
             },
+            VkDescriptorSetLayoutBinding{
+                .binding = 2,
+                .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT
+            }
         };
 
         const VkDescriptorSetLayoutCreateInfo layoutInfo{
@@ -1724,6 +1730,11 @@ class Assignment final {
                 .range = sizeof(ForwardUniformBuffer) - offsetof(ForwardUniformBuffer, camPos),
             };
 
+            const VkWriteDescriptorSetAccelerationStructureKHR writeDescriptorSetAccelerationStructureKHR{
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
+                .accelerationStructureCount = 1,
+                .pAccelerationStructures = &tlasHandle
+            };
 
             const std::array descriptorWrites = {
                 VkWriteDescriptorSet{
@@ -1744,6 +1755,14 @@ class Assignment final {
                     .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                     .pBufferInfo = &bufferInfoFrag,
                 },
+                VkWriteDescriptorSet{
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .pNext = &writeDescriptorSetAccelerationStructureKHR,
+                    .dstSet = m_frameDescriptorSets[i],
+                    .dstBinding = 2,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
+                }
             };
 
             vkUpdateDescriptorSets(m_app.getDevice(), descriptorWrites.size(), descriptorWrites.data(), 0, nullptr);

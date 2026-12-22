@@ -31,8 +31,10 @@ layout(set = 0, binding = 1) uniform UniformBufferFrame {
 } uboFrame;
 
 // TODO: Assignment 4.2
-// Add a uniform of type 'accelerationStructureEXT' for the top-level acceleration structure 
+// Add a uniform of type 'accelerationStructureEXT' for the top-level acceleration structure
 // on binding 2 of set 0 (the per-frame descriptor set).
+
+layout(set = 0, binding = 2) uniform accelerationStructureEXT tlas;
 
 layout(set = 1, binding = 0, std430) readonly buffer Materials {
   Material materials[];
@@ -60,7 +62,18 @@ float shadowRayQuery(vec3 P, vec3 N, vec3 L) {
   //
   // [ New functions: rayQueryInitializeEXT, rayQueryProceedEXT, rayQueryGetIntersectionTypeEXT ]
 
-  return 1.0;
+  rayQueryEXT rq;
+
+  rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF,
+                        P + .05f * N, 0.f, L, 1e24f);
+
+  rayQueryProceedEXT(rq);
+
+  if(rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+      return 0.f;
+  }
+
+  return 1.f;
 }
 
 // ============================================================
