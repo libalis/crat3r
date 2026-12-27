@@ -107,20 +107,34 @@ void main() {
 
   vec3 light = vec3(0.0);
 
-  // sun
-  const vec3 L = normalize(-uboFrame.sunDir.xyz);
-  const vec3 radiance = uboFrame.sunCol * uboFrame.sunIntensity;
-  light += cookTorrance(albedo.rgb, metallic, roughness, radiance, N, V, L);
-
-  // ambient
-  light += ambient * albedo.rgb * uboFrame.ambientColor;
-
-  hitValue = light;
-
   // TODO: Assignment 4.6
   // Similarly to how it is implemented using ray queries in the rasterizer, shoot a shadow ray and diminish
   // the direct light to zero if the fragment is occluded. Then, apply the ambient light. For the shadow ray,
   // call 'traceRayEXT' again in this shader. Be careful: if you set the ray flags incorrectly, you will end
   // up with infinite recursion! Also make sure that the shadow ray invokes the correct miss shader and have
   // it use the correct payload location. See 'rayshadow.miss' for what the payload does.
+
+  const vec3 L = normalize(-uboFrame.sunDir.xyz);
+  inShadow = true;
+
+  traceRayEXT(
+    topLevelAS,
+    gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT | gl_RayFlagsSkipClosestHitShaderEXT,
+    0xff,
+    0,
+    1, 1, // use miss shader 1 (rayshadow.rmiss)
+    pos + N * 0.001f, 0.f, L, 1e24f,
+    1 // use payload 1 (inShadow)
+  );
+
+  if(!inShadow) {
+    // sun
+    const vec3 radiance = uboFrame.sunCol * uboFrame.sunIntensity;
+    light += cookTorrance(albedo.rgb, metallic, roughness, radiance, N, V, L);
+  }
+
+  // ambient
+  light += ambient * albedo.rgb * uboFrame.ambientColor;
+
+  hitValue = light;
 }

@@ -1659,13 +1659,20 @@ class Assignment final {
         //
         // [ New functions: vkCreateRayTracingPipelinesKHR ]
 
+        // TODO: Assignment 4.6
+        // Add a second miss shader for shadow rays ('rayshadow.rmiss'). Create another shader module, shader stage,
+        // and shader group, and add them to the pipeline creation. It is most convenient if the shadow miss group
+        // is situated right after the miss shader group.
+
         const auto raychitShaderCode = Fs::readFile("shaders/a04/raychit.rchit.spv");
         const auto raygenShaderCode = Fs::readFile("shaders/a04/raygen.rgen.spv");
         const auto raymissShaderCode = Fs::readFile("shaders/a04/raymiss.rmiss.spv");
+        const auto rayshadowShaderCode = Fs::readFile("shaders/a04/rayshadow.rmiss.spv");
 
         const VkShaderModule raychitShaderModule = createShaderModule(m_app.getDevice(), raychitShaderCode);
         const VkShaderModule raygenShaderModule = createShaderModule(m_app.getDevice(), raygenShaderCode);
         const VkShaderModule raymissShaderModule = createShaderModule(m_app.getDevice(), raymissShaderCode);
+        const VkShaderModule rayshadowShaderModule = createShaderModule(m_app.getDevice(), rayshadowShaderCode);
 
         const VkPipelineShaderStageCreateInfo raychitShaderStageInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -1688,10 +1695,18 @@ class Assignment final {
             .pName = "main"
         };
 
+        const VkPipelineShaderStageCreateInfo rayshadowShaderStageInfo{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_MISS_BIT_KHR,
+            .module = rayshadowShaderModule,
+            .pName = "main"
+        };
+
         const std::array shaderStages = {
             raychitShaderStageInfo,
             raygenShaderStageInfo,
-            raymissShaderStageInfo
+            raymissShaderStageInfo,
+            rayshadowShaderStageInfo
         };
 
         const std::array rayTracingShaderGroupCreateInfoKHR = {
@@ -1707,6 +1722,14 @@ class Assignment final {
                 .sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
                 .type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR,
                 .generalShader = 2,
+                .closestHitShader = VK_SHADER_UNUSED_KHR,
+                .anyHitShader = VK_SHADER_UNUSED_KHR,
+                .intersectionShader = VK_SHADER_UNUSED_KHR
+            },
+            VkRayTracingShaderGroupCreateInfoKHR{
+                .sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
+                .type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR,
+                .generalShader = 3,
                 .closestHitShader = VK_SHADER_UNUSED_KHR,
                 .anyHitShader = VK_SHADER_UNUSED_KHR,
                 .intersectionShader = VK_SHADER_UNUSED_KHR
@@ -1729,7 +1752,7 @@ class Assignment final {
             .pStages = shaderStages.data(),
             .groupCount = rayTracingShaderGroupCreateInfoKHR.size(),
             .pGroups = rayTracingShaderGroupCreateInfoKHR.data(),
-            .maxPipelineRayRecursionDepth = 1,
+            .maxPipelineRayRecursionDepth = 2,
             .layout = m_raytracePipelineLayout
        };
 
@@ -1739,11 +1762,7 @@ class Assignment final {
         vkDestroyShaderModule(m_app.getDevice(), raychitShaderModule, nullptr);
         vkDestroyShaderModule(m_app.getDevice(), raygenShaderModule, nullptr);
         vkDestroyShaderModule(m_app.getDevice(), raymissShaderModule, nullptr);
-
-        // TODO: Assignment 4.6
-        // Add a second miss shader for shadow rays ('rayshadow.rmiss'). Create another shader module, shader stage,
-        // and shader group, and add them to the pipeline creation. It is most convenient if the shadow miss group
-        // is situated right after the miss shader group.
+        vkDestroyShaderModule(m_app.getDevice(), rayshadowShaderModule, nullptr);
 
         // TODO: Assignment 4.7
         // Add another stage for the anyhit shader. There is no need to add another shader group. Simply set the
@@ -1787,6 +1806,17 @@ class Assignment final {
         //
         // [ New functions: vkGetRayTracingShaderGroupHandlesKHR ]
 
+        // TODO: Assignment 4.6
+        // Add the fourth group handle to the shader binding table. The new layout should be as follows:
+        //            | ---------------------------------------------|
+        // region 0 : | raygen handle + padding                      |
+        // region 1 : | miss handle   + shadow miss handle + padding |
+        // region 2 : | hit handle    + padding                      |
+        //            | ---------------------------------------------|
+        // This effectively doubles the size of the miss region and changes the offset of the hit region.
+        // Keep in mind that the locations of the shader group handles queried from the driver also change
+        // depending on how you updated the pipeline creation.
+
         const uint32_t shaderGroupHandleSize = rtProperties.shaderGroupHandleSize;
         std::vector<std::byte> shaderGroups(m_rayTracingGroupCount * shaderGroupHandleSize);
         VK_CHECK(vkGetRayTracingShaderGroupHandlesKHR(m_app.getDevice(), m_raytracePipeline, 0, m_rayTracingGroupCount, m_rayTracingGroupCount * shaderGroupHandleSize, shaderGroups.data()));
@@ -1794,11 +1824,15 @@ class Assignment final {
         const uint32_t shaderGroupHandleAlignment = rtProperties.shaderGroupHandleAlignment;
         const uint32_t shaderGroupBaseAlignment = rtProperties.shaderGroupBaseAlignment;
         const uint32_t stride = alignUp(shaderGroupHandleSize, shaderGroupHandleAlignment);
-        std::vector<uint32_t> offsets;
-        offsets.push_back(0);
-        for(size_t i = 1; i < m_rayTracingGroupCount; i++) {
-            offsets.push_back(alignUp(offsets[i - 1] + stride, shaderGroupBaseAlignment));
-        }
+        std::vector<uint32_t> offsets(4);
+        // raygen handle
+        offsets[0] = 0;
+        // miss handle
+        offsets[1] = alignUp(offsets[0] + stride, shaderGroupBaseAlignment);
+        // shadow miss handle
+        offsets[2] = offsets[1] + stride;
+        // hit handle
+        offsets[3] = alignUp(offsets[2] + stride, shaderGroupBaseAlignment);
         const uint32_t size = alignUp(offsets[m_rayTracingGroupCount - 1] + stride, shaderGroupBaseAlignment);
         rayTracingBuffer.init(m_app.getAllocator(), static_cast<VkDeviceSize>(size), VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         void* mapped;
@@ -1814,29 +1848,30 @@ class Assignment final {
         };
         VkDeviceAddress deviceAddress = vkGetBufferDeviceAddress(m_app.getDevice(), &bufferDeviceAddressInfo);
 
-        for(size_t i = 0; i < m_rayTracingGroupCount; i++) {
-            regions.push_back(VkStridedDeviceAddressRegionKHR{
-                .deviceAddress = deviceAddress + offsets[i],
-                .stride = stride,
-                .size = stride
-            });
-        }
+        // raygen handle
+        regions.push_back(VkStridedDeviceAddressRegionKHR{
+            .deviceAddress = deviceAddress + offsets[0],
+            .stride = stride,
+            .size = stride
+        });
+        // miss + shadow handle
+        regions.push_back(VkStridedDeviceAddressRegionKHR{
+            .deviceAddress = deviceAddress + offsets[1],
+            .stride = stride,
+            .size = 2 * stride
+        });
+        // hit handle
+        regions.push_back(VkStridedDeviceAddressRegionKHR{
+            .deviceAddress = deviceAddress + offsets[3],
+            .stride = stride,
+            .size = stride
+        });
+        // callable shader
         regions.push_back(VkStridedDeviceAddressRegionKHR{
             .deviceAddress = 0,
             .stride = 0,
             .size = 0
         });
-
-        // TODO: Assignment 4.6
-        // Add the fourth group handle to the shader binding table. The new layout should be as follows:
-        //            | ---------------------------------------------|
-        // region 0 : | raygen handle + padding                      |
-        // region 1 : | miss handle   + shadow miss handle + padding |
-        // region 2 : | hit handle    + padding                      |
-        //            | ---------------------------------------------|
-        // This effectively doubles the size of the miss region and changes the offset of the hit region.
-        // Keep in mind that the locations of the shader group handles queried from the driver also change
-        // depending on how you updated the pipeline creation.
     }
 
     void createRaytraceTargetImage() {
