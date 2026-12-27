@@ -119,7 +119,7 @@ void main() {
 
   traceRayEXT(
     topLevelAS,
-    gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT | gl_RayFlagsSkipClosestHitShaderEXT,
+    gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
     0xff,
     0,
     1, 1, // use miss shader 1 (rayshadow.rmiss)

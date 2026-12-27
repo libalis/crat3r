@@ -53,7 +53,7 @@ void main() {
 
   float cameraDistance = length(worldPosition.xyz - nearPoint.xyz);
 
-  traceRayEXT(topLevelAS, gl_RayFlagsOpaqueEXT, 0xff, 0, 0, 0, worldPosition, 0.001f + cameraDistance * 0.0001f, reflectedViewDirection, 1e24f, 0);
+  traceRayEXT(topLevelAS, gl_RayFlagsNoneEXT, 0xff, 0, 0, 0, worldPosition, 0.001f + cameraDistance * 0.0001f, reflectedViewDirection, 1e24f, 0);
 
   imageStore(imageResult, ivec2(gl_LaunchIDEXT.xy), vec4(hitValue, 1.0));
 }

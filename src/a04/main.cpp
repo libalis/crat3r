@@ -1664,15 +1664,22 @@ class Assignment final {
         // and shader group, and add them to the pipeline creation. It is most convenient if the shadow miss group
         // is situated right after the miss shader group.
 
+        // TODO: Assignment 4.7
+        // Add another stage for the anyhit shader. There is no need to add another shader group. Simply set the
+        // 'anyHitShader' field for the existing hit group. As the shader is added to an existing group, there
+        // is no need to update the shader binding table.
+
         const auto raychitShaderCode = Fs::readFile("shaders/a04/raychit.rchit.spv");
         const auto raygenShaderCode = Fs::readFile("shaders/a04/raygen.rgen.spv");
         const auto raymissShaderCode = Fs::readFile("shaders/a04/raymiss.rmiss.spv");
         const auto rayshadowShaderCode = Fs::readFile("shaders/a04/rayshadow.rmiss.spv");
+        const auto rayahitShaderCode = Fs::readFile("shaders/a04/rayahit.rahit.spv");
 
         const VkShaderModule raychitShaderModule = createShaderModule(m_app.getDevice(), raychitShaderCode);
         const VkShaderModule raygenShaderModule = createShaderModule(m_app.getDevice(), raygenShaderCode);
         const VkShaderModule raymissShaderModule = createShaderModule(m_app.getDevice(), raymissShaderCode);
         const VkShaderModule rayshadowShaderModule = createShaderModule(m_app.getDevice(), rayshadowShaderCode);
+        const VkShaderModule rayahitShaderModule = createShaderModule(m_app.getDevice(), rayahitShaderCode);
 
         const VkPipelineShaderStageCreateInfo raychitShaderStageInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -1702,11 +1709,19 @@ class Assignment final {
             .pName = "main"
         };
 
+        const VkPipelineShaderStageCreateInfo rayahitShaderStageInfo{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_ANY_HIT_BIT_KHR,
+            .module = rayahitShaderModule,
+            .pName = "main"
+        };
+
         const std::array shaderStages = {
             raychitShaderStageInfo,
             raygenShaderStageInfo,
             raymissShaderStageInfo,
-            rayshadowShaderStageInfo
+            rayshadowShaderStageInfo,
+            rayahitShaderStageInfo
         };
 
         const std::array rayTracingShaderGroupCreateInfoKHR = {
@@ -1739,7 +1754,7 @@ class Assignment final {
                 .type = VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR,
                 .generalShader = VK_SHADER_UNUSED_KHR,
                 .closestHitShader = 0,
-                .anyHitShader = VK_SHADER_UNUSED_KHR,
+                .anyHitShader = 4,
                 .intersectionShader = VK_SHADER_UNUSED_KHR
             }
         };
@@ -1763,11 +1778,7 @@ class Assignment final {
         vkDestroyShaderModule(m_app.getDevice(), raygenShaderModule, nullptr);
         vkDestroyShaderModule(m_app.getDevice(), raymissShaderModule, nullptr);
         vkDestroyShaderModule(m_app.getDevice(), rayshadowShaderModule, nullptr);
-
-        // TODO: Assignment 4.7
-        // Add another stage for the anyhit shader. There is no need to add another shader group. Simply set the
-        // 'anyHitShader' field for the existing hit group. As the shader is added to an existing group, there
-        // is no need to update the shader binding table.
+        vkDestroyShaderModule(m_app.getDevice(), rayahitShaderModule, nullptr);
     }
 
     void createRaytraceShaderBindingTable() {

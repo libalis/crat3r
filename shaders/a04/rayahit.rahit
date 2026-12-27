@@ -25,4 +25,32 @@ void main() {
   // have alpha blending enabled (i.e. uses alpha clipping, as opaque objects do not call the anyhit shader),
   // load the color value from the texture and compare against the alpha clip threshold. If necessary, ignore
   // this intersection using the 'ignoreIntersectionEXT' statement.
+
+  const vec3 bary = vec3(1.f - attribs.x - attribs.y, attribs.x, attribs.y);
+
+  RtxMesh obj = meshes[gl_InstanceCustomIndexEXT];
+
+  uint i0 = obj.idxRef.i[gl_PrimitiveID * 3 + 0];
+  uint i1 = obj.idxRef.i[gl_PrimitiveID * 3 + 1];
+  uint i2 = obj.idxRef.i[gl_PrimitiveID * 3 + 2];
+
+  RtxVertex v0 = obj.vtxRef.v[i0];
+  RtxVertex v1 = obj.vtxRef.v[i1];
+  RtxVertex v2 = obj.vtxRef.v[i2];
+
+  vec2 uv = bary.x * v0.uv + bary.y * v1.uv + bary.z * v2.uv;
+
+  Material material = obj.matRef.m;
+
+  if(material.alphaMode != ALPHA_MODE_OPAQUE) {
+    vec4 albedo;
+    if(material.textureAlbedo >= 0) {
+      albedo = texture(textures[nonuniformEXT(material.textureAlbedo)], uv);
+    } else {
+      albedo = material.baseColor;
+    }
+    if(albedo.a < material.alphaCutoff) {
+      ignoreIntersectionEXT;
+    }
+  }
 }
